@@ -24,6 +24,35 @@ type EventGenerator interface {
 
 var _ EventGenerator = &eventGenerator{}
 
+// EventIds are the id trackers of miner_info and miner_sectors events (see
+// tools.EventIds). GenerateMinerEvents makes ids unique across the
+// transactions of one call. A caller that parses one tipset in several calls
+// (sub-batches) creates one EventIds per tipset and attaches it to the context
+// of every call with WithEventIds: ids are then unique across the whole tipset
+// and the same as if it had been parsed in one call. An EventIds is not safe
+// for concurrent use; the calls sharing it must run one after the other.
+type EventIds struct {
+	info    *tools.EventIds
+	sectors *tools.EventIds
+}
+
+func NewEventIds() *EventIds {
+	return &EventIds{info: tools.NewEventIds(), sectors: tools.NewEventIds()}
+}
+
+type eventIdsContextKey struct{}
+
+// WithEventIds returns a context whose miner event generation uses ids instead
+// of trackers scoped to the call.
+func WithEventIds(parent context.Context, ids *EventIds) context.Context {
+	return context.WithValue(parent, eventIdsContextKey{}, ids)
+}
+
+func eventIdsFromContext(ctx context.Context) (*EventIds, bool) {
+	ids, ok := ctx.Value(eventIdsContextKey{}).(*EventIds)
+	return ids, ok && ids != nil
+}
+
 type eventGenerator struct {
 	helper  *helper.Helper
 	logger  *logger.Logger
@@ -46,8 +75,11 @@ func (eg *eventGenerator) GenerateMinerEvents(ctx context.Context, transactions 
 		MinerSectors: []*types.MinerSectorEvent{},
 	}
 
-	minerInfoIds := tools.NewEventIds()
-	minerSectorsIds := tools.NewEventIds()
+	ids, ok := eventIdsFromContext(ctx)
+	if !ok {
+		ids = NewEventIds()
+	}
+	minerInfoIds, minerSectorsIds := ids.info, ids.sectors
 	for _, tx := range transactions {
 		if !common.IsTxSuccess(tx) {
 			eg.logger.Debug("failed tx found, skipping it")

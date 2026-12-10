@@ -246,6 +246,9 @@ func (p *FilecoinParser) ParseMultisigEvents(ctx context.Context, nodes []api.Fu
 	return p.parserV2.ParseMultisigEvents(mCtx, multisigTxs, tipsetCid, tipsetKey)
 }
 
+// ParseMinerEvents makes event ids unique across txs. To keep them unique
+// across several calls for one tipset (sub-batches), attach one shared
+// miner.EventIds to ctx of every call with miner.WithEventIds.
 func (p *FilecoinParser) ParseMinerEvents(ctx context.Context, nodes []api.FullNode, txs []*types.Transaction, tipsetCid string, tipsetKey types2.TipSetKey) (*types.MinerEvents, error) {
 	mCtx := parserContext.SetNodes(ctx, nodes)
 	return p.parserV2.ParseMinerEvents(mCtx, txs, tipsetCid, tipsetKey)
