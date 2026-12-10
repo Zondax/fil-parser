@@ -1,6 +1,8 @@
 package miner_test
 
 import (
+	"context"
+
 	"testing"
 
 	"github.com/filecoin-project/go-state-types/manifest"
@@ -450,4 +452,83 @@ func TestMinerSectors_ExpiryExtension(t *testing.T) {
 			assertSectorEvents(t, test.want.MinerSectors, events.MinerSectors)
 		})
 	}
+}
+
+// siblingMinerTxs returns transactions where identical sibling sub-calls (same
+// message cid, addresses, height and method; different transaction ids) are
+// split between the first and the second half.
+func siblingMinerTxs() []*types.Transaction {
+	tx := func(id, cid, txType, metadata string) *types.Transaction {
+		return &types.Transaction{
+			Id:            id,
+			TxCid:         cid,
+			TxType:        txType,
+			TxFrom:        txFrom,
+			TxTo:          txTo,
+			TxMetadata:    metadata,
+			Status:        tools.GetExitCodeOK(),
+			SubcallStatus: tools.GetExitCodeOK(),
+		}
+	}
+	faults := `{"MethodNum":"10","Params":{"Faults":[{"Deadline":0,"Partition":0,"Sectors":[1,17]}]}}`
+	return []*types.Transaction{
+		tx("tx-0", "msg-a", parser.MethodChangePeerID, `{}`),
+		tx("tx-1", "msg-faults", parser.MethodDeclareFaults, faults),
+		tx("tx-2", "msg-other", parser.MethodChangePeerID, `{}`),
+		// second half
+		tx("tx-3", "msg-a", parser.MethodChangePeerID, `{}`),
+		tx("tx-4", "msg-faults", parser.MethodDeclareFaults, faults),
+		tx("tx-5", "msg-a", parser.MethodChangePeerID, `{}`),
+	}
+}
+
+func minerEventIds(events *types.MinerEvents) (info, sectors []string) {
+	for _, e := range events.MinerInfo {
+		info = append(info, e.ID)
+	}
+	for _, e := range events.MinerSectors {
+		sectors = append(sectors, e.ID)
+	}
+	return info, sectors
+}
+
+func TestGenerateMinerEventsSharedEventIds(t *testing.T) {
+	eg, node := setupTest(t)
+	ctx := parserContext.SetNodes(t.Context(), []api.FullNode{node})
+	txs := siblingMinerTxs()
+	half := len(txs) / 2
+
+	parseSplit := func(ctx func() context.Context) *types.MinerEvents {
+		all := &types.MinerEvents{}
+		for _, part := range [][]*types.Transaction{txs[:half], txs[half:]} {
+			events, err := eg.GenerateMinerEvents(ctx(), part, tipsetCid, filTypes.EmptyTSK)
+			require.NoError(t, err)
+			all.MinerInfo = append(all.MinerInfo, events.MinerInfo...)
+			all.MinerSectors = append(all.MinerSectors, events.MinerSectors...)
+		}
+		return all
+	}
+
+	one, err := eg.GenerateMinerEvents(ctx, txs, tipsetCid, filTypes.EmptyTSK)
+	require.NoError(t, err)
+	oneInfo, oneSectors := minerEventIds(one)
+	require.Len(t, oneInfo, len(txs))
+	require.Len(t, map[string]bool{oneInfo[0]: true, oneInfo[3]: true, oneInfo[5]: true}, 3, "siblings get distinct miner_info ids")
+	require.NotEqual(t, oneSectors[0], oneSectors[len(oneSectors)-1], "siblings get distinct miner_sectors ids")
+
+	t.Run("two calls sharing EventIds match one call", func(t *testing.T) {
+		ids := miner.NewEventIds()
+		shared := parseSplit(func() context.Context { return miner.WithEventIds(ctx, ids) })
+		sharedInfo, sharedSectors := minerEventIds(shared)
+		require.Equal(t, oneInfo, sharedInfo)
+		require.Equal(t, oneSectors, sharedSectors)
+	})
+
+	t.Run("without EventIds each call has its own trackers", func(t *testing.T) {
+		split := parseSplit(func() context.Context { return ctx })
+		splitInfo, splitSectors := minerEventIds(split)
+		require.Equal(t, splitInfo[0], splitInfo[3], "a sibling in another call keeps the id")
+		require.Equal(t, splitSectors[0], splitSectors[len(splitSectors)-1])
+		require.NotEqual(t, oneInfo, splitInfo)
+	})
 }
